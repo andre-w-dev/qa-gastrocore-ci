@@ -1,0 +1,83 @@
+name: GastroCore E2E CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    # 03:00 UTC = 00:00 no horário de Brasília (UTC-3)
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      browser:
+        description: 'Navegador para execução manual'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - chromium
+          - firefox
+          - webkit
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-tests:
+    name: Playwright (${{ matrix.browser }})
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.browser != 'all' && format('["{0}"]', inputs.browser) || '["chromium", "firefox", "webkit"]') }}
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Instalar dependências
+        run: yarn install --frozen-lockfile || yarn install
+
+      - name: Instalar navegador (${{ matrix.browser }})
+        run: yarn playwright install --with-deps ${{ matrix.browser }}
+
+      - name: Executar testes E2E
+        env:
+          CI: true
+          BASE_URL: https://lab.gastrocore.cesic.com.br
+        run: yarn playwright test --project=${{ matrix.browser }}
+
+      - name: Gerar Job Summary
+        if: always()
+        run: |
+          echo "## Resumo E2E — ${{ matrix.browser }}" >> $GITHUB_STEP_SUMMARY
+          node -e '
+            const fs = require("fs");
+            if (fs.existsSync("test-results/results.json")) {
+              const r = JSON.parse(fs.readFileSync("test-results/results.json", "utf8"));
+              const s = r.stats;
+              console.log(`- **Esperados (passed):** ${s.expected}`);
+              console.log(`- **Falhas (unexpected):** ${s.unexpected}`);
+              console.log(`- **Flaky:** ${s.flaky}`);
+              console.log(`- **Ignorados (skipped):** ${s.skipped}`);
+            } else {
+              console.log("Arquivo results.json não encontrado.");
+            }
+          ' >> $GITHUB_STEP_SUMMARY
+
+      - name: Publicar relatório HTML (Artifact)
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-report-${{ matrix.browser }}
+          path: playwright-report/
+          retention-days: 7
